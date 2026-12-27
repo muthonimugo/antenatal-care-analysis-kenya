@@ -1,0 +1,14 @@
+# R
+.Rproj.user/
+.Rhistory
+.RData
+.Ruserdata
+.Renviron
+
+# Quarto
+/.quarto/
+*_cache/
+
+# Operating system files
+.DS_Store
+Thumbs.db
