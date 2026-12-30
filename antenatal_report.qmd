@@ -1,163 +1,459 @@
 ---
-title: "Four visits"
-subtitle: "Who gets them, who doesn't, and what it means for Kenya's expectant mothers"
+title: "Antenatal care attendance in Kenya"
+subtitle: "What influences four or more visits, and who is likely to miss them?"
+author: "Maureen Mugo"
 lang: en-GB
 format:
   html:
-    toc: false
+    toc: true
     embed-resources: true
     theme: cosmo
-echo: false
-warning: false
+    code-fold: true
+    code-summary: "Show code"
+execute:
+  echo: true
+  warning: false
+  message: false
 ---
 
 ```{r}
+#| label: setup
 library(tidyverse)
-res <- readRDS("outputs/results.rds")
+library(knitr)
+library(survey)   # survey-weighted analysis
+library(lme4)     # multilevel models
 
-overall_pct <- round(res$overall * 100)
-cq <- res$cov_q
-lowest  <- cq |> slice_min(anc4plus, n = 1)
-highest <- cq |> slice_max(anc4plus, n = 1)
-low_pct  <- round(lowest$anc4plus * 100)
-high_pct <- round(highest$anc4plus * 100)
-gap <- high_pct - low_pct
+theme_set(theme_minimal(base_size = 13))
+options(survey.lonely.psu = "adjust")
 
-top <- res$or_df |>
-  filter(!str_detect(label,regex("wealth",ignore_case=TRUE)))|>
-  mutate(strength = abs(log(or)))|>
-  slice_max(strength, n = 1)
-top_times <- round(if_else(top$or >= 1, top$or, 1 / top$or), 1)
-top_dir   <- if_else(top$or >= 1, "more likely", "less likely")
+# Read the data and set reference categories
+anc <- read.csv("C:/Users/PC/Downloads/SIMULATED_antenatal_kenya.csv") |>
+  mutate(wealth_quintile = factor(wealth_quintile),
+         education = factor(education,
+                            levels = c("No education", "Primary", "Secondary", "Higher")),
+         residence = factor(residence, levels = c("Rural", "Urban")),
+         distance_band = cut(distance, c(-Inf, 2, 5, 10, Inf),
+                             labels = c("0-2 km", "2-5 km", "5-10 km", "Over 10 km")))
 
-low_counties <- res$re |> filter(low5) |> pull(county)
-icc_pct <- round(res$icc * 100)
+# Survey design: clusters, strata and sampling weights
+des <- svydesign(ids = ~cluster, strata = ~stratum, weights = ~weight,
+                 nest = TRUE, data = anc)
+
+# Helpers
+pct <- function(x) round(100 * x)
+say <- function(x) if (length(x)) paste(x, collapse = ", ") else "none"
+fp  <- function(p) if (p < 0.001) "p < 0.001" else sprintf("p = %.3f", p)
 ```
 
-Pregnancy lasts nine months. Health guidelines ask that a mother see a nurse
-at least four times along the way. It sounds like a small request, but those
-visits are where a blood pressure reading catches trouble early, where a
-simple test finds anaemia, and where a worried mother finally gets to ask her
-questions.
+## What is antenatal care?
 
-We looked at **`r format(res$n, big.mark = ",")` women in
-`r res$n_county` counties** and counted how many made it to four visits. Out
-of every 100, **`r overall_pct`** did. The other **`r 100 - overall_pct`** did
-not.
+Antenatal care is the check-ups and advice a woman receives while pregnant. At a visit, a health worker can measure blood pressure, test for anaemia and infections, check how the baby is growing and explain danger signs. **ANC4+** means she had at least four visits. The World Health Organization (WHO) has recommended at least eight contacts since 2016, so four is a minimum, not the goal.
 
-This is the story of who those women are.
+## What are we trying to achieve?
 
-::: {.callout-note}
+A health programme has limited money and staff, so it needs to know who is missing visits and what stands in their way.
+
+**Main objective:** to find the factors linked to ANC4+ attendance and estimate which women are likely to miss it.
+
+**Specific objectives:**
+
+1. Describe how many women attend and how this differs between groups.
+2. Identify which factors make a major difference.
+3. Test how well attendance can be predicted.
+4. Compare counties.
+
+## The data
+
+The analysis uses **`r format(nrow(anc), big.mark = ",")` women in `r n_distinct(anc$county)` counties**. It records whether each woman had four or more visits, along with her household, her access to care and her medical history.
+
+A survey does not reach every group in equal proportion. **Weights** correct for this, and the calculations also allow for women being sampled in local **clusters**, who tend to resemble each other.
+
+## A first look
+
+::: callout-note
 ## In short
-- **`r overall_pct` in 100** expectant mothers complete four visits.
-- Household wealth splits the country by **`r gap` percentage points**.
-- Beyond money, **`r top$label`** makes the sharpest difference.
-- Place matters, but less than home life does. A handful of counties are falling behind.
+How many women attend, and how does it differ between groups before any adjustment?
 :::
 
-## Money opens the clinic door
-
-Think of Kenya's households as five equal groups, from the poorest (1) to the
-richest (5). Each bar below is one group, and its height is the share of
-mothers who reached four visits. The thin line on top is our margin of doubt.
-The true figure most likely sits somewhere along it.
-
 ```{r}
-#| fig-height: 4
-ggplot(cq, aes(factor(wealth_quintile), anc4plus)) +
-  geom_col(fill = "#2c7fb8", width = 0.7) +
-  geom_errorbar(aes(ymin = ci_l, ymax = ci_u), width = 0.15) +
-  geom_text(aes(label = paste0(round(anc4plus * 100), "%")),
-            vjust = -1.2, fontface = "bold") +
-  scale_y_continuous(labels = scales::percent, limits = c(0, 1.05)) +
-  labs(x = "Household wealth group (1 = poorest, 5 = richest)",
-       y = "Mothers with 4+ visits") +
-  theme_minimal(base_size = 14)
+#| label: q1
+# Survey-weighted proportion with a 95% confidence interval
+overall <- svyciprop(~anc4plus, des, method = "logit")
+est <- as.numeric(coef(overall))
+ci  <- as.numeric(confint(overall))
+tibble(`ANC4+ (%)` = pct(est), `Lower CI` = pct(ci[1]), `Upper CI` = pct(ci[2])) |> kable()
 ```
 
-In the group that fares worst, **`r low_pct` in 100** mothers get there. In
-the group that fares best, **`r high_pct` in 100** do. They share a country,
-the same nurses and the same four visits, yet a gap of **`r gap` points**
-separates them.
+**Results.** An estimated **`r pct(est)`%** of women had four or more visits. The 95% confidence interval is `r pct(ci[1])`% to `r pct(ci[2])`%.
 
-## Money is only part of it
-
-Wealth rarely travels alone. It comes with years of schooling, with insurance,
-with the distance to the nearest clinic, and with the number of children a
-mother is already raising. So we set wealth aside for a moment and compared
-mothers who are alike in every way but one.
-
-Each dot below is one of those differences. A dot to the **right** of the
-dashed line means mothers with that trait are *more likely* to reach four
-visits (blue). A dot to the **left** means *less likely* (orange). If the
-line through a dot touches the dashed one, we cannot rule out plain luck.
+**Interpretation.** Picture 100 pregnant women: about `r pct(est)` reach four visits and `r 100 - pct(est)` do not. Those who miss them have fewer chances to have a problem found early. The interval shows the uncertainty that comes from surveying a sample instead of everyone.
 
 ```{r}
-#| fig-height: 4.5
-res$or_df |>
-  mutate(label = fct_reorder(label, or),
-         direction = if_else(or >= 1, "More likely", "Less likely")) |>
-  ggplot(aes(or, label, colour = direction)) +
-  geom_vline(xintercept = 1, linetype = "dashed") +
-  geom_pointrange(aes(xmin = lo, xmax = hi), linewidth = 0.8) +
-  scale_x_log10(breaks = c(0.5, 1, 2, 3, 5)) +
-  scale_colour_manual(values = c("More likely" = "#2c7fb8",
-                                 "Less likely" = "#d95f0e"), name = NULL) +
-  labs(x = "How much more or less likely to have 4+ visits (1 = no difference)",
-       y = NULL) +
-  theme_minimal(base_size = 14) +
-  theme(legend.position = "top")
+#| label: q2
+#| fig-height: 8
+#| fig-cap: "Weighted ANC4+ coverage by group, with 95% confidence intervals"
+groups <- c(wealth_quintile = "Wealth group", education = "Education",
+            residence = "Residence", insured = "Insured (1 = yes)",
+            distance_band = "Distance to facility")
+
+# Weighted coverage in every group
+by_group <- map_dfr(names(groups), function(v) {
+  r <- svyby(~anc4plus, reformulate(v), des, svymean)
+  tibble(variable = groups[[v]], level = as.character(r[[v]]),
+         est = r$anc4plus, se = r$se)
+})
+
+ggplot(by_group, aes(est, level)) +
+  geom_errorbar(aes(xmin = est - 1.96 * se, xmax = est + 1.96 * se),
+                width = 0.2, orientation = "y") +
+  geom_point(size = 2.5, colour = "#2c7fb8") +
+  facet_wrap(~variable, ncol = 1, scales = "free_y") +
+  scale_x_continuous(labels = scales::percent) +
+  labs(x = "Women with 4+ visits", y = NULL)
+
+# One test per grouping variable
+tests <- map_dfr(names(groups), function(v) {
+  tibble(Variable = groups[[v]],
+         p = as.numeric(svychisq(reformulate(c("anc4plus", v)), des)$p.value))
+})
+tests |> mutate(p = format.pval(p, digits = 2, eps = 0.001)) |> kable()
+
+# Gap between the best and worst group for each variable
+gaps <- by_group |>
+  group_by(variable) |>
+  summarise(gap = max(est) - min(est)) |>
+  arrange(desc(gap))
 ```
 
-One difference towers over the rest: **`r top$label`**. Mothers in that
-position are about **`r top_times` times `r top_dir`** to reach four visits.
-Unlike a family's income, some of these barriers are things a programme can
-reach.
-
-## Where you live counts, but less
-
-Only about **`r icc_pct` in 100** of the differences between mothers trace
-back to the county they live in. Most of what separates one mother from
-another happens inside homes and families, not across county lines.
-
-A few counties still lag. The chart shows the ten furthest behind. The
-further left a dot sits, the lower a mother's chances are there compared with
-a typical county, even after we account for wealth and everything above.
+**Results.** The gap between the highest and lowest group for each factor was:
 
 ```{r}
-#| fig-height: 4
-res$re |>
-  slice_min(shift, n = 10) |>
-  mutate(county = fct_reorder(county, -shift)) |>
-  ggplot(aes(shift, county)) +
+#| echo: false
+#| results: asis
+gaps <- by_group |>
+  group_by(variable) |>
+  summarise(top = level[which.max(est)], bottom = level[which.min(est)],
+            hi = pct(max(est)), lo = pct(min(est)))
+cat(sprintf("- **%s:** %s%% (%s) against %s%% (%s), a gap of %s points.",
+            gaps$variable, gaps$hi, gaps$top, gaps$lo, gaps$bottom,
+            gaps$hi - gaps$lo), sep = "\n")
+```
+
+**Interpretation.** A wider gap means attendance differs more between those groups. A small p-value says a difference this large would be unlikely if there were none. It does not say the difference is important, or that the factor causes it. For example, insured women may also be wealthier and live nearer a facility. The next question separates these.
+
+## 1. Which factors make a major difference?
+
+::: callout-note
+## In short
+Compare women who are alike in the other measured factors. A change of at least 5 percentage points, with an interval that excludes zero, counts as major.
+:::
+
+```{r}
+#| label: q3
+#| fig-height: 6
+#| fig-cap: "Adjusted change in the chance of ANC4+"
+m <- svyglm(anc4plus ~ wealth_quintile + education + residence + insured + distance +
+              parity + age + chronic_hypertension + diabetes + hiv_positive +
+              previous_pregnancy_loss + previous_caesarean,
+            design = des, family = quasibinomial())
+
+# Average difference between two settings of one factor (delta method for the CI)
+effect <- function(label, v, from, to) {
+  setting <- function(value) {
+    new <- anc
+    new[[v]] <- if (is.factor(anc[[v]])) factor(value, levels = levels(anc[[v]])) else value
+    X <- model.matrix(delete.response(terms(m)), new, xlev = m$xlevels)
+    list(X = X, p = plogis(drop(X %*% coef(m))))
+  }
+  a <- setting(from)
+  b <- setting(to)
+  w <- anc$weight / sum(anc$weight)
+  g <- colSums(w * (b$p * (1 - b$p) * b$X - a$p * (1 - a$p) * a$X))
+  d  <- sum(w * (b$p - a$p))
+  se <- sqrt(drop(t(g) %*% vcov(m) %*% g))
+  tibble(Factor = label, change = 100 * d,
+         low = 100 * (d - 1.96 * se), high = 100 * (d + 1.96 * se))
+}
+
+effects <- bind_rows(
+  effect("Richest vs poorest", "wealth_quintile", "1", "5"),
+  effect("Higher vs no education", "education", "No education", "Higher"),
+  effect("Urban vs rural", "residence", "Rural", "Urban"),
+  effect("Insured vs not", "insured", 0, 1),
+  effect("10 km vs 2 km away", "distance", 2, 10),
+  effect("5 births vs 2", "parity", 2, 5),
+  effect("Age 35 vs 25", "age", 25, 35),
+  effect("Chronic hypertension", "chronic_hypertension", 0, 1),
+  effect("Diabetes", "diabetes", 0, 1),
+  effect("HIV positive", "hiv_positive", 0, 1),
+  effect("Previous pregnancy loss", "previous_pregnancy_loss", 0, 1),
+  effect("Previous caesarean", "previous_caesarean", 0, 1)) |>
+  mutate(Size = if_else(abs(change) >= 5 & (low > 0 | high < 0), "Major", "Not shown to be major"))
+
+effects |> mutate(across(c(change, low, high), \(x) round(x, 1))) |> kable()
+
+ggplot(effects, aes(change, reorder(Factor, change), colour = Size)) +
   geom_vline(xintercept = 0, linetype = "dashed") +
-  geom_segment(aes(x = 0, xend = shift, yend = county), colour = "grey70") +
-  geom_point(size = 3, colour = "#d95f0e") +
-  labs(x = "Further left = further below a typical county", y = NULL) +
-  theme_minimal(base_size = 14)
+  geom_pointrange(aes(xmin = low, xmax = high)) +
+  scale_colour_manual(values = c("Major" = "#d95f0e", "Not shown to be major" = "grey60")) +
+  labs(x = "Change in chance of ANC4+ (percentage points)", y = NULL, colour = NULL) +
+  theme(legend.position = "top")
+
+major <- effects |> filter(Size == "Major") |> arrange(desc(abs(change)))
 ```
 
-The five at the very bottom are **`r paste(low_counties, collapse = ", ")`**.
-Mothers there are being missed, and not because of their household
-circumstances alone.
+**Results.** The factors meeting that definition, largest first, are listed below.
 
-## A small push, a real difference
+```{r}
+#| echo: false
+#| results: asis
+if (nrow(major) == 0) {
+  cat("No factor met the definition.")
+} else {
+  cat(sprintf("- **%s:** the chance of four visits is about %.0f points %s (plausible range of the change: %.0f to %.0f).",
+              major$Factor, abs(major$change),
+              ifelse(major$change > 0, "higher", "lower"),
+              major$low, major$high), sep = "\n")
+}
+```
 
-Here is an illustration, not a finding. Suppose a programme doubled the odds
-for a group of mothers where **70 in 100** now reach four visits. That figure
-would climb to about **82 in 100**. It means 12 more mothers in every hundred
-walking out of the clinic with the care they came for.
+**Interpretation.** A change of 10 points means that, out of 100 similar women, about 10 more (or fewer) would reach four visits. Each comparison holds the other factors steady, so it is a fairer test than the first look. A factor shown as not major may still matter: its effect could be small, or the data may be too limited to pin it down.
 
-## Where to begin
+## 2. Does medical history matter?
 
-1. **Start with the poorest households.** That is where the gap is widest.
-2. **Go after the barriers in the second chart.** Distance, insurance and schooling are where the data points.
-3. **Give the five lowest counties extra attention.** Their mothers fall behind even when everything else is equal.
-
-::: {.callout-warning}
-## A fair warning
-This is survey data, so it shows patterns and cannot prove cause. Insured
-mothers attend more often, but we cannot say insurance is the reason. And
-because the results come from a sample of women, every number carries some
-room for error.
+::: callout-note
+## In short
+A Wald test asks whether the five medical conditions, taken together, add anything once the other factors are known.
 :::
+
+```{r}
+#| label: q4
+medical <- regTermTest(m, ~ chronic_hypertension + diabetes + hiv_positive +
+                         previous_pregnancy_loss + previous_caesarean)
+p_med <- as.numeric(medical$p)
+medical
+```
+
+**Results.** Joint Wald test: `r fp(p_med)`.
+
+**Interpretation.** `r if (p_med < 0.05) "The evidence suggests that medical history is linked to attendance. One possible reason is that women with a known condition are advised to come more often, though this data cannot show that. The practical point is that a woman who feels healthy may see less reason to attend, yet problems can develop without warning." else "There is no clear evidence that these conditions change attendance once other factors are known. This does not prove they have no effect, especially as some conditions are rare in the data."`
+
+## 3. Does distance affect poorer households differently?
+
+::: callout-note
+## In short
+An interaction test asks whether each extra kilometre matters equally for every wealth group.
+:::
+
+```{r}
+#| label: q5
+#| fig-cap: "Predicted ANC4+ by distance and wealth"
+m_int <- update(m, . ~ . + distance:wealth_quintile)
+p_int <- as.numeric(regTermTest(m_int, ~ distance:wealth_quintile)$p)
+
+# Predict for a typical woman, varying distance and wealth
+grid <- expand_grid(distance = seq(0, 20, 0.5),
+                    wealth_quintile = factor(1:5, levels = levels(anc$wealth_quintile))) |>
+  mutate(education = factor("Primary", levels = levels(anc$education)),
+         residence = factor("Rural", levels = levels(anc$residence)),
+         insured = 0, parity = 2, age = 27, chronic_hypertension = 0, diabetes = 0,
+         hiv_positive = 0, previous_pregnancy_loss = 0, previous_caesarean = 0)
+grid$prob <- as.numeric(coef(predict(m_int, grid, type = "response")))
+
+ggplot(grid, aes(distance, prob, colour = wealth_quintile)) +
+  geom_line(linewidth = 1) +
+  scale_y_continuous(labels = scales::percent) +
+  labs(x = "Distance (km)", y = "Predicted ANC4+", colour = "Wealth group")
+
+# Change in predicted attendance from 0 to 10 km, by wealth group
+drop10 <- grid |>
+  filter(distance %in% c(0, 10)) |>
+  group_by(wealth_quintile) |>
+  summarise(change = pct(prob[distance == 10]) - pct(prob[distance == 0]))
+```
+
+**Results.** Interaction test: `r fp(p_int)`.
+
+**Interpretation.** `r if (p_int < 0.05) "The effect of distance is not the same for everyone. Compare the steepness of the lines: a steeper line means distance holds that group back more. Outreach such as transport support should look first at those groups." else "There is no clear evidence that distance affects wealth groups differently. Small differences between the lines in the graph could be chance, so a distance programme need not be designed around wealth alone."`
+
+## 4. Can we predict who will attend?
+
+::: callout-note
+## In short
+The model is tested on women it has not seen. AUC shows how well it ranks them, and the calibration plot shows whether its percentages can be believed.
+:::
+
+```{r}
+#| label: q6
+#| fig-cap: "Predicted against observed attendance"
+# Assign whole clusters to 10 folds
+set.seed(2026)
+ids  <- unique(anc$cluster)
+fold <- sample(rep(1:10, length.out = length(ids)))[match(anc$cluster, ids)]
+des$variables$fold <- fold
+
+anc$prob <- NA_real_
+for (k in 1:10) {
+  fit <- svyglm(formula(m), design = subset(des, fold != k), family = quasibinomial())
+  anc$prob[fold == k] <- as.numeric(coef(predict(fit, anc[fold == k, ], type = "response")))
+}
+
+y  <- anc$anc4plus
+n1 <- sum(y == 1)
+n0 <- sum(y == 0)
+auc   <- (sum(rank(anc$prob)[y == 1]) - n1 * (n1 + 1) / 2) / (n1 * n0)
+brier <- weighted.mean((y - anc$prob)^2, anc$weight)
+tibble(AUC = auc, `Brier score` = brier) |> kable(digits = 3)
+
+anc |>
+  group_by(group = ntile(prob, 10)) |>
+  summarise(predicted = weighted.mean(prob, weight),
+            observed  = weighted.mean(anc4plus, weight)) |>
+  ggplot(aes(predicted, observed)) +
+  geom_abline(linetype = "dashed") +
+  geom_point(size = 3, colour = "#2c7fb8") +
+  labs(x = "Predicted", y = "Observed")
+
+# Who would be flagged for follow-up at different cut-offs?
+thresholds <- map_dfr(c(0.5, 0.6, 0.7), function(t) {
+  flag <- anc$prob < t
+  tibble(`Flag if predicted below` = t,
+         `Flagged (%)` = pct(weighted.mean(flag, anc$weight)),
+         `Non-attenders found (%)` = pct(weighted.mean(flag[y == 0], anc$weight[y == 0])),
+         `Attenders wrongly flagged (%)` = pct(weighted.mean(flag[y == 1], anc$weight[y == 1])))
+})
+kable(thresholds)
+```
+
+**Results.** The AUC was **`r sprintf("%.2f", auc)`** and the Brier score `r sprintf("%.3f", brier)`.
+
+**Interpretation.** Take one woman who attended and one who did not. The model gives the attender the higher score about `r pct(auc)` times in 100, where 50 would be guessing. In the graph, points close to the dashed line mean that predicted and actual attendance agree. The Brier score measures the average prediction error, and lower is better.
+
+If a programme followed up every woman with a predicted chance below 60%, it would contact `r thresholds[["Flagged (%)"]][2]`% of women and reach `r thresholds[["Non-attenders found (%)"]][2]`% of those who did not attend. It would also contact `r thresholds[["Attenders wrongly flagged (%)"]][2]`% of those who attended anyway. A higher cut-off finds more of the women who need help, but costs more in extra contacts.
+
+## 5. What do the predictions look like for individual women?
+
+::: callout-note
+## In short
+Three made-up examples show how factors add up.
+:::
+
+```{r}
+#| label: q7
+# Three illustrative women
+women <- tibble(
+  Woman = c("Rural, poorest, far away", "Rural, middle wealth", "Urban, richest, insured"),
+  wealth_quintile = factor(c(1, 3, 5), levels = levels(anc$wealth_quintile)),
+  education = factor(c("No education", "Primary", "Higher"), levels = levels(anc$education)),
+  residence = factor(c("Rural", "Rural", "Urban"), levels = levels(anc$residence)),
+  insured = c(0, 0, 1), distance = c(12, 5, 1), parity = c(5, 2, 1), age = c(32, 27, 29),
+  chronic_hypertension = 0, diabetes = 0, hiv_positive = 0,
+  previous_pregnancy_loss = 0, previous_caesarean = 0)
+
+pr <- predict(m, women, type = "link", se.fit = TRUE)
+fit <- as.numeric(coef(pr))
+se  <- as.numeric(SE(pr))
+profiles <- women |>
+  transmute(Woman, chance = pct(plogis(fit)),
+            low = pct(plogis(fit - 1.96 * se)), high = pct(plogis(fit + 1.96 * se)))
+kable(profiles)
+```
+
+**Results.** Predicted attendance ranged from **`r min(profiles$chance)`% to `r max(profiles$chance)`%**.
+
+**Interpretation.** For the woman described as "`r profiles$Woman[1]`", the model expects about `r profiles$chance[1]` in 100 similar women to reach four visits. For "`r profiles$Woman[3]`", the figure is about `r profiles$chance[3]` in 100. This is a chance, not a verdict: some women in the first group will attend and some in the second will not. The examples differ in several ways at once, so the gap cannot be credited to any single factor.
+
+## 6. What might change if barriers were reduced?
+
+::: callout-note
+## In short
+The model is rerun as if everyone were insured, lived within 5 km, or both.
+:::
+
+```{r}
+#| label: q8
+#| fig-cap: "Model-based coverage under different scenarios"
+coverage <- function(data) {
+  p <- as.numeric(coef(predict(m, data, type = "response")))
+  weighted.mean(p, data$weight)
+}
+scenarios <- tibble(
+  Scenario = c("As observed", "Everyone insured", "No one more than 5 km away", "Both"),
+  Coverage = c(coverage(anc),
+               coverage(mutate(anc, insured = 1)),
+               coverage(mutate(anc, distance = pmin(distance, 5))),
+               coverage(mutate(anc, insured = 1, distance = pmin(distance, 5)))))
+
+ggplot(scenarios, aes(Coverage, reorder(Scenario, Coverage))) +
+  geom_col(fill = "#2c7fb8", width = 0.6) +
+  geom_text(aes(label = paste0(pct(Coverage), "%")), hjust = -0.2) +
+  scale_x_continuous(labels = scales::percent, limits = c(0, 1)) +
+  labs(x = "Predicted ANC4+ coverage", y = NULL)
+```
+
+**Results.** Coverage was `r pct(scenarios$Coverage[1])`% as observed, `r pct(scenarios$Coverage[2])`% with everyone insured, `r pct(scenarios$Coverage[3])`% with no one beyond 5 km and `r pct(scenarios$Coverage[4])`% with both.
+
+**Interpretation.** The difference between the first and last figures is about `r pct(scenarios$Coverage[4] - scenarios$Coverage[1])` women in every 100. Even with both changes, about `r 100 - pct(scenarios$Coverage[4])` in 100 would still miss four visits, so other barriers remain. These are "what if" estimates. Real programmes may achieve more or less, because the model shows links rather than proven effects.
+
+## 7. How do counties differ?
+
+::: callout-note
+## In short
+Coverage is compared across counties, and the ICC shows how much of the unexplained variation lies between them.
+:::
+
+```{r}
+#| label: q9
+#| fig-height: 9
+#| fig-cap: "Weighted ANC4+ coverage by county, with 95% confidence intervals"
+county <- svyby(~anc4plus, ~county, des, svymean)
+
+ggplot(county, aes(anc4plus, reorder(county, anc4plus))) +
+  geom_errorbar(aes(xmin = anc4plus - 1.96 * se, xmax = anc4plus + 1.96 * se),
+                width = 0, orientation = "y", colour = "grey60") +
+  geom_point(colour = "#d95f0e", size = 2) +
+  scale_x_continuous(labels = scales::percent) +
+  labs(x = "Women with 4+ visits", y = NULL)
+
+m_ml <- glmer(anc4plus ~ wealth_quintile + education + residence + insured +
+                scale(distance) + scale(parity) + scale(age) + chronic_hypertension +
+                diabetes + hiv_positive + previous_pregnancy_loss + previous_caesarean +
+                (1 | county),
+              family = binomial, data = anc)
+v <- as.numeric(VarCorr(m_ml)$county)
+icc <- v / (v + pi^2 / 3)
+low5 <- county |> as_tibble() |> slice_min(anc4plus, n = 5)
+```
+
+**Results.** The five counties with the lowest estimates were **`r say(low5$county)`**. The ICC was **`r pct(icc)`%**.
+
+**Interpretation.** An ICC of `r pct(icc)`% means that about `r pct(icc)`% of the unexplained variation is between counties and the rest is between women in the same county. So a county average can hide large differences within it. In the graph, long overlapping lines mean we cannot be sure one county is truly worse than its neighbour. Treat the lowest five as places to look into, not as a league table.
+
+## Conclusion
+
+- About `r pct(est)` in 100 women reached four visits.
+- The factors that made a major difference were: `r say(major$Factor)`.
+- The model ranked attenders above non-attenders about `r pct(auc)` times in 100.
+- County averages alone do not show who within a county is missing care.
+
+## What this means for programmes
+
+**Start with the largest differences.** Plan support around the major factors, and ask women whether these are the barriers they actually face.
+
+**Follow up early.** Use risk estimates to decide whom to contact first, never to exclude anyone.
+
+**Check local records.** Begin with `r say(low5$county)`.
+
+## Limitations
+
+- **The data is simulated.** The patterns were built into it, so the results do not describe real women or counties in Kenya.
+- A one-time survey cannot show that one thing causes another.
+- In a real survey, women may not remember their visits or medical history accurately.
+- The number of visits says nothing about their timing or quality.
+- The model has not been tested on a separate dataset.
+
+# References
+
+1. World Health Organization. (2016). [WHO recommendations on antenatal care for a positive pregnancy experience](https://www.who.int/publications-detail-redirect/WHO-RHR-16.12).
+2. Lumley, T. (2004). Analysis of complex survey samples. *Journal of Statistical Software*, 9(8).
+3. Bates, D., Mächler, M., Bolker, B., & Walker, S. (2015). Fitting linear mixed-effects models using lme4. *Journal of Statistical Software*, 67(1).
